@@ -4,12 +4,7 @@
 #include <HTTPClient.h>
 #include <WiFi.h>
 #include "status.h"
-
-#if __has_include("snapmonitor_config.h")
-#include "snapmonitor_config.h"
-#else
-#include "config.example.h"
-#endif
+#include "portal.h"
 
 Arduino_DataBus *bus = new Arduino_ESP32PAR8Q(7, 6, 8, 9, 39, 40, 41, 42, 45, 46, 47, 48);
 Arduino_GFX *display = new Arduino_ST7789(bus, 5, 0, true, 170, 320, 35, 0, 35, 0);
@@ -18,8 +13,23 @@ static const char *query = "/printer/objects/query?print_stats=state,filename,pr
                            "&virtual_sdcard=progress&webhooks=state&heater_bed=temperature,target";
 static unsigned long lastPoll = 0;
 static unsigned long lastWifiAttempt = 0;
+static unsigned long disconnectedAt = 0;
+static unsigned long setupStarted = 0;
+static unsigned long buttonStarted = 0;
 static bool firstPoll = true;
 static bool wifiWasConnected = false;
+static bool buttonHandled = false;
+static bool portalReady = false;
+static Portal portal;
+static const unsigned long pollInterval = 5000;
+
+static void showAddress() {
+    if (WiFi.status() != WL_CONNECTED) return;
+    display->setTextSize(1);
+    display->setTextColor(WHITE);
+    display->setCursor(190, 8);
+    display->print(WiFi.localIP().toString());
+}
 
 static void line(int y, const String &text, uint16_t color = WHITE, int size = 2) {
     display->setTextSize(size);
@@ -36,6 +46,7 @@ static String clipped(String text, unsigned int length) {
 static void showMessage(const String &title, const String &detail) {
     display->fillScreen(BLACK);
     line(8, "SnapMonitor", CYAN);
+    showAddress();
     line(45, clipped(title, 25), YELLOW);
     line(75, clipped(detail, 50), WHITE, 1);
 }
@@ -43,6 +54,7 @@ static void showMessage(const String &title, const String &detail) {
 static void showStatus(const PrinterStatus &s) {
     display->fillScreen(BLACK);
     line(5, "SnapMonitor", CYAN);
+    showAddress();
     String state(s.state.c_str());
     if (!s.klipper_state.empty() && s.klipper_state != "ready") {
         state = "Klipper: " + String(s.klipper_state.c_str());
@@ -90,7 +102,8 @@ static void showStatus(const PrinterStatus &s) {
 static void pollPrinter() {
     WiFiClient client;
     HTTPClient http;
-    String url = String("http://") + PRINTER_HOST + ":" + String(PRINTER_PORT) + query;
+    const Settings &settings = portal.settings();
+    String url = String("http://") + settings.printerHost.c_str() + ":" + String(settings.printerPort) + query;
     http.setConnectTimeout(4000);
     http.setTimeout(4000);
     http.useHTTP10(true);
@@ -98,7 +111,7 @@ static void pollPrinter() {
         showMessage("Printer unavailable", "Could not start HTTP request");
         return;
     }
-    if (strlen(MOONRAKER_API_KEY)) http.addHeader("X-Api-Key", MOONRAKER_API_KEY);
+    if (!settings.apiKey.empty()) http.addHeader("X-Api-Key", settings.apiKey.c_str());
     int code = http.GET();
     if (code != HTTP_CODE_OK) {
         if (code == 401 || code == 403) {
@@ -120,6 +133,27 @@ static void pollPrinter() {
     http.end();
 }
 
+static void showSetup() {
+    display->fillScreen(BLACK);
+    line(5, "Setup hotspot", CYAN);
+    line(30, portal.setupName(), WHITE, 1);
+    line(48, "Wi-Fi / admin password:", WHITE, 1);
+    line(63, portal.setupPassword(), YELLOW, 2);
+    line(94, "http://192.168.4.1", WHITE, 1);
+    line(111, "Login: admin", WHITE, 1);
+    if (portal.invalidStorage()) line(130, "Saved settings invalid", YELLOW, 1);
+    else line(130, "Connect, then open URL", WHITE, 1);
+}
+
+static void openSetup() {
+    if (portal.startSetup()) {
+        setupStarted = millis();
+        showSetup();
+    } else {
+        showMessage("Hotspot failed", "Restart device and retry");
+    }
+}
+
 void setup() {
     pinMode(15, OUTPUT);
     digitalWrite(15, HIGH);
@@ -129,42 +163,75 @@ void setup() {
     display->begin();
     display->setRotation(1);
     display->setTextWrap(false);
-    if (!CONFIG_READY) {
-        showMessage("Configure first", "See README for config setup");
+    pinMode(0, INPUT_PULLUP);
+    WiFi.persistent(false);
+    WiFi.mode(WIFI_STA);
+    WiFi.disconnect(false, false);
+    WiFi.setAutoReconnect(false);
+    portalReady = portal.begin();
+    if (!portalReady) {
+        showMessage("Storage error", "Cannot start setup safely");
         return;
     }
-    WiFi.mode(WIFI_STA);
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-    lastWifiAttempt = millis();
-    showMessage("Connecting Wi-Fi", "Please wait");
+    disconnectedAt = lastWifiAttempt = millis();
+    if (portal.configured()) {
+        WiFi.begin(portal.settings().ssid.c_str(), portal.settings().wifiPassword.c_str());
+        showMessage("Connecting Wi-Fi", "Please wait");
+    } else {
+        openSetup();
+    }
 }
 
 void loop() {
-    if (!CONFIG_READY) {
+    if (!portalReady) {
         delay(1000);
         return;
     }
+    portal.handle();
     unsigned long now = millis();
+    if (digitalRead(0) == LOW) {
+        if (!buttonStarted) buttonStarted = now;
+        if (!buttonHandled && now - buttonStarted >= 5000) {
+            buttonHandled = true;
+            openSetup();
+        }
+    } else {
+        buttonStarted = 0;
+        buttonHandled = false;
+    }
+
     if (WiFi.status() != WL_CONNECTED) {
         if (wifiWasConnected) {
-            showMessage("Wi-Fi disconnected", "Reconnecting...");
+            if (!portal.active()) showMessage("Wi-Fi disconnected", "Reconnecting...");
             wifiWasConnected = false;
             firstPoll = true;
+            disconnectedAt = now;
         }
-        if (now - lastWifiAttempt >= 15000) {
-            showMessage("Wi-Fi disconnected", "Reconnecting...");
+        if (portal.configured() && now - disconnectedAt >= 30000 && !portal.active()) {
+            openSetup();
+        }
+        if (portal.configured() && now - lastWifiAttempt >= 15000) {
             WiFi.disconnect();
-            WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+            WiFi.begin(portal.settings().ssid.c_str(), portal.settings().wifiPassword.c_str());
             lastWifiAttempt = now;
         }
-        delay(100);
+        delay(10);
         return;
     }
     wifiWasConnected = true;
-    if (firstPoll || now - lastPoll >= POLL_INTERVAL_MS) {
+    if (portal.active()) {
+        if (now - setupStarted >= 600000) {
+            portal.stopSetup();
+            firstPoll = true;
+        } else {
+            delay(10);
+            return;
+        }
+    }
+    if (firstPoll || now - lastPoll >= pollInterval) {
         pollPrinter();
         lastPoll = millis();
         firstPoll = false;
     }
-    delay(100);
+    delay(10);
 }

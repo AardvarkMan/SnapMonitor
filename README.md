@@ -10,22 +10,43 @@ is a similar status display; this is independent firmware, not PopKnomi software
 ## Setup and flashing
 
 1. Install [PlatformIO Core or the VS Code extension](https://platformio.org/install).
-2. Copy `include/config.example.h` to `include/snapmonitor_config.h`. Set `CONFIG_READY`
-   to `1`, enter your 2.4 GHz Wi-Fi SSID/password and the printer's IP address.
-   The printer and board must be able to reach each other on the local network.
-   Set `PRINTER_PORT` if needed and optionally `MOONRAKER_API_KEY`.
-3. Connect the T-Display-S3 over USB. Run `pio run -e t-display-s3 -t upload`
-   from this directory, or use the PlatformIO Upload button. If necessary, hold
-   BOOT while plugging in the board to enter the ESP32-S3 download mode.
-4. The board reconnects and polls every five seconds by default. Change
-   `POLL_INTERVAL_MS` in `snapmonitor_config.h` and reflash to change the interval.
+   Connect the board via USB and run `pio run -e t-display-s3 -t upload`.
+   To select a port explicitly, add `--upload-port COM5` (or your device's port).
+   If necessary, hold BOOT while plugging in the board to enter download mode.
+2. On first startup, join the `SnapMonitor-...` Wi-Fi hotspot shown on the
+   display, using the unique password also shown there. Your phone may say this
+   network has no internet; remain connected. Open **http://192.168.4.1/** in
+   a browser and sign in with username `admin` and the same displayed password.
+3. Enter the 2.4 GHz Wi-Fi SSID and password and the U1's IP address. Start
+   with port 80 and leave the API key blank unless required. For an open
+   network select the open-network checkbox. Save; the device restarts.
+4. Once connected, the device shows its LAN IP address at the top right.
+   Open `http://<device-ip>/` on that LAN to change settings, using the same
+   `admin` login. Password fields are never filled with stored values: leave
+   them blank to keep them, or use the checkboxes to clear them. The device
+   polls the printer every five seconds.
 
-`snapmonitor_config.h` and `.pio` are ignored by Git. Credentials and any API key are
-compiled into the firmware and readable by someone with access to the board or
-firmware file; do not share it. This client uses **unencrypted HTTP**: an API
-key and status data are visible on the network. Use only a trusted LAN; do not
-expose Moonraker or the device to the internet. Wi-Fi passwords cannot contain
-unescaped C string characters such as `"` or `\` in the configuration file.
+To reveal the login password again or recover after changing Wi-Fi, hold the
+board's **BOOT/GPIO0 button** for five seconds while it is running. The setup
+hotspot and password appear on screen. If configured Wi-Fi cannot connect for
+30 seconds, the hotspot also starts automatically while the device continues
+retrying. The hotspot stays up while Wi-Fi is disconnected; when Wi-Fi is
+connected it closes after ten minutes. Saving settings restarts the board.
+No automatic captive-portal redirect is provided: enter the URL explicitly.
+
+The hotspot uses a device-generated WPA2 password; the settings page requires
+that password even on the LAN. Anyone with physical access can reveal it.
+The page and printer connection use **unencrypted HTTP**: login credentials,
+Wi-Fi settings and API keys can be intercepted on the network, especially on
+the LAN. Use only a trusted network, never expose these services to the
+internet, and prefer the protected setup hotspot when entering credentials.
+Credentials are stored in the ESP32's nonvolatile storage, not encrypted by
+this firmware; someone with physical/flash access can extract them. Erase
+device flash before giving it away. Open networks are supported but provide no
+Wi-Fi encryption. Only 2.4 GHz Wi-Fi is supported.
+
+This version uses device storage rather than the earlier compile-time
+`snapmonitor_config.h`; previous compile-time settings are not imported.
 
 ## Compatibility and interpretation
 
@@ -35,7 +56,7 @@ documents the stock LAN endpoint on port 80 (nginx proxy), with a key optional
 for trusted clients; other installations may expose Moonraker on port 7125 or
 require an API key/trusted-client configuration. Check your printer's actual
 configuration rather than disabling authentication. Configure an existing
-Moonraker key via `MOONRAKER_API_KEY` if required. The firmware only implements
+Moonraker key in the configuration page if required. The firmware only implements
 HTTP and API-key authentication, not HTTPS or login-token authentication.
 
 The display polls Moonraker's
