@@ -25,6 +25,8 @@ static uint32_t snapshotSequence = 0;
 static UiState ui;
 static Button bootButton(5000);
 static Button nextButton;
+static IdleDisplay idleState = IdleDisplay::Awake;
+static uint32_t lastInput = 0;
 
 static bool isStale() {
     return printerDataStale(latest.online, millis(), latest.sampledAt);
@@ -38,9 +40,18 @@ static void drawCurrent() {
         visible.printer = PrinterStatus{};
         visible.connection = "Printer data stale";
     }
+    if (!wifi) {
+        visible.online = false;
+        visible.printer = PrinterStatus{};
+        visible.connection = "Wi-Fi disconnected";
+    }
     if (portal.configured() && !monitorReady) visible.connection = "Monitor task failed";
-    renderMonitor(*display, ui, visible, wifi, wifi ? WiFi.RSSI() : 0,
-                  wifi ? WiFi.localIP().toString() : "");
+    if (idleState == IdleDisplay::Screensaver) {
+        renderScreensaver(*display, millis());
+    } else {
+        renderMonitor(*display, ui, visible, wifi, wifi ? WiFi.RSSI() : 0,
+                      wifi ? WiFi.localIP().toString() : "");
+    }
     renderedStale = isStale();
 }
 
@@ -77,6 +88,9 @@ static void showSetup() {
 }
 
 static void openSetup() {
+    lastInput = millis();
+    idleState = IdleDisplay::Awake;
+    ledcWrite(0, 255);
     autoSetupAttempted = true;
     if (portal.startSetup()) {
         setupStarted = millis();
@@ -91,6 +105,9 @@ void setup() {
     digitalWrite(15, HIGH);
     pinMode(38, OUTPUT);
     digitalWrite(38, HIGH);
+    ledcSetup(0, 5000, 8);
+    ledcAttachPin(38, 0);
+    ledcWrite(0, 255);
     Serial.begin(115200);
     display->begin();
     display->setRotation(1);
@@ -101,6 +118,7 @@ void setup() {
     WiFi.mode(WIFI_STA);
     WiFi.disconnect(false, false);
     WiFi.setAutoReconnect(false);
+    lastInput = millis();
     portalReady = portal.begin();
     if (!portalReady) {
         showMessage("Storage error", "Cannot start setup safely");
@@ -124,11 +142,23 @@ void loop() {
         return;
     }
     unsigned long now = millis();
-    ButtonEvent boot = bootButton.update(digitalRead(0) == LOW, now);
-    ButtonEvent next = nextButton.update(digitalRead(14) == LOW, now);
+    bool bootDown = digitalRead(0) == LOW;
+    bool nextDown = digitalRead(14) == LOW;
+    if (bootDown || nextDown) lastInput = now;
+    bool idleEligible = portal.configured() && !portal.active() && WiFi.status() == WL_CONNECTED &&
+        latest.online && !isStale() && latest.printer.state == "standby" &&
+        (latest.printer.klipper_state.empty() || latest.printer.klipper_state == "ready");
+    IdleDisplay nextIdle = idleDisplay(idleEligible, now, lastInput);
+    if (nextIdle != idleState) {
+        idleState = nextIdle;
+        ledcWrite(0, idleState == IdleDisplay::Awake ? 255 : 32);
+        if (!portal.active()) drawCurrent();
+    }
+    ButtonEvent boot = bootButton.update(bootDown, now);
+    ButtonEvent next = nextButton.update(nextDown, now);
     if (boot == ButtonEvent::Long) openSetup();
     else if (!portal.active() && boot == ButtonEvent::Short) {
-        ui.toggleSize();
+        ui.home();
         drawCurrent();
     }
     if (!portal.active() && next == ButtonEvent::Short) {
@@ -179,7 +209,7 @@ void loop() {
         latest.connection = "Waiting for printer";
         if (!portal.active()) drawCurrent();
     }
-    MonitorSnapshot incoming;
+    static MonitorSnapshot incoming;
     if (monitorReady && monitor.read(incoming, snapshotSequence) &&
         int32_t(incoming.sampledAt - wifiConnectedAt) >= 0) {
         latest = incoming;

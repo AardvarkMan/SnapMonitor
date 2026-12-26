@@ -5,6 +5,8 @@
 #include <freertos/semphr.h>
 #include "settings.h"
 #include "status.h"
+#include "telemetry.h"
+#include "advanced.h"
 
 struct MonitorSnapshot {
     PrinterStatus printer;
@@ -12,6 +14,11 @@ struct MonitorSnapshot {
     std::string connection = "Waiting for printer";
     std::string lastMessage;
     std::string previousMessage;
+    FinishTime finish;
+    TemperatureHistory history;
+    AdvancedStatus advanced;
+    JobMetadata job;
+    bool hasJobMetadata = false;
     uint32_t sampledAt = 0;
 };
 

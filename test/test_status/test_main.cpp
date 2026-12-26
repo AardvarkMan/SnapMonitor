@@ -4,6 +4,8 @@
 #include "setup_policy.h"
 #include "button.h"
 #include "ui_state.h"
+#include "telemetry.h"
+#include "advanced.h"
 
 void setUp() {}
 void tearDown() {}
@@ -120,13 +122,20 @@ void test_optional_printer_fields_and_discovery() {
     TEST_ASSERT_TRUE(s.has_bed_power);
     TEST_ASSERT_FLOAT_WITHIN(0.001, 0.4, s.bed_power);
     DynamicJsonDocument list(2048);
-    TEST_ASSERT_FALSE(deserializeJson(list, R"({"result":{"objects":["toolhead","extruder","extruder2","gcode_move","display_status","extruder3&danger","unrelated"]}})"));
-    std::string query = buildOptionalQuery(list);
-    TEST_ASSERT_EQUAL_STRING("/printer/objects/query?toolhead=extruder&extruder=temperature,target,power&extruder2=temperature,target,power&gcode_move=speed,speed_factor&display_status=message", query.c_str());
+    TEST_ASSERT_FALSE(deserializeJson(list, R"({"result":{"objects":["toolhead","extruder","extruder2","gcode_move","display_status","print_task_config","extruder3&danger","unrelated"]}})"));
+    bool hasFilamentConfig = false;
+    std::string query = buildOptionalQuery(list, hasFilamentConfig);
+    TEST_ASSERT_TRUE(hasFilamentConfig);
+    TEST_ASSERT_EQUAL_STRING("/printer/objects/query?toolhead=extruder&extruder&extruder2&gcode_move=speed,speed_factor&display_status=message", query.c_str());
+    list.clear();
+    TEST_ASSERT_FALSE(deserializeJson(list, R"({"result":{"objects":["toolhead"]}})"));
+    buildOptionalQuery(list, hasFilamentConfig);
+    TEST_ASSERT_FALSE(hasFilamentConfig);
     DynamicJsonDocument extra(2048);
-    TEST_ASSERT_FALSE(deserializeJson(extra, R"({"result":{"status":{"toolhead":{"extruder":"extruder2"},"extruder":{"temperature":19,"target":0,"power":0},"extruder2":{"temperature":215,"target":220,"power":0.8},"gcode_move":{"speed":6000,"speed_factor":0.8},"display_status":{"message":"Another message"}}}})"));
+    TEST_ASSERT_FALSE(deserializeJson(extra, R"({"result":{"status":{"toolhead":{"extruder":"extruder2"},"extruder":{"temperature":19,"target":0,"power":0},"extruder2":{"extruder_index":2,"temperature":215,"target":220,"power":0.8},"gcode_move":{"speed":6000,"speed_factor":0.8},"display_status":{"message":"Another message"}}}})"));
     TEST_ASSERT_TRUE(parseOptionalStatus(extra, s));
-    TEST_ASSERT_EQUAL_STRING("extruder2", s.active_tool.c_str());
+    TEST_ASSERT_EQUAL(2, s.tool_index);
+    TEST_ASSERT_FALSE(s.tool_physically_active);
     TEST_ASSERT_TRUE(s.has_nozzle);
     TEST_ASSERT_EQUAL(215, int(s.nozzle_temperature));
     TEST_ASSERT_TRUE(s.has_nozzle_power);
@@ -141,11 +150,11 @@ void test_optional_printer_fields_and_discovery() {
     TEST_ASSERT_FALSE(s.has_nozzle);
     TEST_ASSERT_FALSE(s.has_speed);
     TEST_ASSERT_FALSE(s.has_feedrate);
-    TEST_ASSERT_TRUE(s.active_tool.empty());
+    TEST_ASSERT_EQUAL(-1, s.tool_index);
     extra.clear();
     TEST_ASSERT_FALSE(deserializeJson(extra, R"({"result":{"status":{"toolhead":{"extruder":"extruder"},"extruder":{"temperature":201,"target":210,"power":null},"gcode_move":{"speed":true,"speed_factor":false}}}})"));
     TEST_ASSERT_TRUE(parseOptionalStatus(extra, s));
-    TEST_ASSERT_EQUAL_STRING("extruder", s.active_tool.c_str());
+    TEST_ASSERT_EQUAL(-1, s.tool_index);
     TEST_ASSERT_TRUE(s.has_nozzle);
     TEST_ASSERT_FALSE(s.has_nozzle_power);
     TEST_ASSERT_FALSE(s.has_feedrate);
@@ -153,6 +162,58 @@ void test_optional_printer_fields_and_discovery() {
     extra.clear();
     TEST_ASSERT_FALSE(parseOptionalStatus(extra, s));
     TEST_ASSERT_FALSE(s.details_available);
+}
+
+void test_u1_tool_and_filament_color() {
+    PrinterStatus s;
+    DynamicJsonDocument extra(4096);
+    DynamicJsonDocument config(4096);
+    TEST_ASSERT_FALSE(deserializeJson(extra, R"({"result":{"status":{"toolhead":{"extruder":"extruder"},"extruder":{"extruder_index":0,"real_extruder_stats":["extruder2",0]},"extruder2":{"extruder_index":2,"temperature":215,"target":220}}}})"));
+    TEST_ASSERT_TRUE(parseOptionalStatus(extra, s));
+    TEST_ASSERT_EQUAL(2, s.tool_index);
+    TEST_ASSERT_TRUE(s.tool_physically_active);
+    TEST_ASSERT_TRUE(s.has_nozzle);
+    TEST_ASSERT_FALSE(deserializeJson(config, R"({"result":{"status":{"print_task_config":{"filament_exist":[true,true,true,true],"filament_type":["PLA","PLA","PETG","NONE"],"filament_color_rgba":["112233FF","FFFFFFFF","A1B2C380","FFEEDDFF"]}}}})"));
+    parseFilamentConfig(config, s);
+    TEST_ASSERT_EQUAL_STRING("#A1B2C3", s.filament_color.c_str());
+    TEST_ASSERT_EQUAL_STRING("#112233", s.filament_colors[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("#FFFFFF", s.filament_colors[1].c_str());
+    TEST_ASSERT_TRUE(s.filament_colors[3].empty());
+    s.tool_index = 3;
+    parseFilamentConfig(config, s);
+    TEST_ASSERT_TRUE(s.filament_color.empty());
+    s.tool_index = 2;
+    config["result"]["status"]["print_task_config"]["filament_exist"][2] = false;
+    parseFilamentConfig(config, s);
+    TEST_ASSERT_TRUE(s.filament_color.empty());
+    config["result"]["status"]["print_task_config"]["filament_exist"][2] = true;
+    config["result"]["status"]["print_task_config"]["filament_color_rgba"][2] = "XYZ123FF";
+    parseFilamentConfig(config, s);
+    TEST_ASSERT_TRUE(s.filament_color.empty());
+    config["result"]["status"]["print_task_config"]["filament_color_rgba"][2] = "112233FF";
+    config["result"]["status"]["print_task_config"].remove("filament_exist");
+    parseFilamentConfig(config, s);
+    TEST_ASSERT_TRUE(s.filament_color.empty());
+    extra.clear();
+    TEST_ASSERT_FALSE(deserializeJson(extra, R"({"result":{"status":{"toolhead":{"extruder":"extruder"},"extruder":{"extruder_index":0,"real_extruder_stats":["extruder",1]}}}})"));
+    TEST_ASSERT_TRUE(parseOptionalStatus(extra, s));
+    TEST_ASSERT_EQUAL(-1, s.tool_index);
+    TEST_ASSERT_FALSE(s.tool_physically_active);
+    parseFilamentConfig(config, s);
+    TEST_ASSERT_TRUE(s.filament_color.empty());
+    extra.clear();
+    TEST_ASSERT_FALSE(deserializeJson(extra, R"({"result":{"status":{"toolhead":{"extruder":"extruder"},"extruder":{"extruder_index":0,"real_extruder_stats":["extruder",2]}}}})"));
+    TEST_ASSERT_TRUE(parseOptionalStatus(extra, s));
+    TEST_ASSERT_EQUAL(-1, s.tool_index);
+    extra.clear();
+    TEST_ASSERT_FALSE(deserializeJson(extra, R"({"result":{"status":{"toolhead":{"extruder":"extruder"},"extruder":{"extruder_index":true}}}})"));
+    TEST_ASSERT_TRUE(parseOptionalStatus(extra, s));
+    TEST_ASSERT_EQUAL(-1, s.tool_index);
+    extra.clear();
+    TEST_ASSERT_FALSE(deserializeJson(extra, R"({"result":{"status":{"toolhead":{"extruder":"extruder"},"extruder":{"extruder_index":0}}}})"));
+    TEST_ASSERT_TRUE(parseOptionalStatus(extra, s));
+    TEST_ASSERT_EQUAL(0, s.tool_index);
+    TEST_ASSERT_FALSE(s.tool_physically_active);
 }
 
 void test_navigation_and_setup_button() {
@@ -176,14 +237,170 @@ void test_navigation_and_setup_button() {
     TEST_ASSERT_TRUE(next.update(false, 70) == ButtonEvent::None);
     TEST_ASSERT_TRUE(next.update(false, 110) == ButtonEvent::Short);
     UiState ui;
-    ui.toggleSize();
-    for (int i = 0; i < 4; ++i) ui.next();
+    ui.next();
+    ui.next();
+    ui.home();
     TEST_ASSERT_EQUAL(0, ui.screen);
-    TEST_ASSERT_TRUE(ui.large);
+    for (int i = 0; i < 12; ++i) ui.next();
+    TEST_ASSERT_EQUAL(0, ui.screen);
     TEST_ASSERT_FALSE(printerDataStale(true, 30000, 0));
     TEST_ASSERT_TRUE(printerDataStale(true, 30001, 0));
     TEST_ASSERT_FALSE(printerDataStale(false, 50000, 0));
     TEST_ASSERT_TRUE(printerDataStale(true, 30000, UINT32_MAX));
+}
+
+void test_finish_time_and_alerts() {
+    FinishTime finish = estimateFinishUtc("Sat, 26 Dec 2026 23:50:30 GMT", true, true, 1200);
+    TEST_ASSERT_TRUE(finish.available);
+    TEST_ASSERT_EQUAL(0, finish.hour);
+    TEST_ASSERT_EQUAL(10, finish.minute);
+    TEST_ASSERT_EQUAL(1, finish.days);
+    TEST_ASSERT_FALSE(estimateFinishUtc("Sat, 26 Dec 2026 23:50:30 GMT", false, true, 60).available);
+    TEST_ASSERT_FALSE(estimateFinishUtc("Sat, 26 Dec 2026 23:50:30 GMT", true, false, 60).available);
+    TEST_ASSERT_FALSE(estimateFinishUtc("Sat, 31 Feb 2026 23:50:30 GMT", true, true, 60).available);
+    TEST_ASSERT_FALSE(estimateFinishUtc("Sat, 26 Dec 1970 23:50:30 GMT", true, true, 60).available);
+    TEST_ASSERT_FALSE(estimateFinishUtc("Sat, 26 Dec 2026 23:50:30 PST", true, true, 60).available);
+    TEST_ASSERT_FALSE(estimateFinishUtc("", true, true, 60).available);
+    TEST_ASSERT_TRUE(estimateFinishUtc("Thu, 29 Feb 2024 12:00:00 GMT", true, true, 0).available);
+    TEST_ASSERT_TRUE(printerAlert(false, "printing", "ready") == PrinterAlert::Offline);
+    TEST_ASSERT_TRUE(printerAlert(true, "paused", "ready") == PrinterAlert::Paused);
+    TEST_ASSERT_TRUE(printerAlert(true, "printing", "shutdown") == PrinterAlert::Error);
+    TEST_ASSERT_TRUE(printerAlert(true, "complete", "ready") == PrinterAlert::Complete);
+    TEST_ASSERT_TRUE(printerAlert(true, "printing", "ready") == PrinterAlert::None);
+}
+
+void test_temperature_history_and_idle_policy() {
+    TemperatureHistory history;
+    history.add(1000, 0, true, 205, true, 60);
+    history.add(6000, 0, true, 210, true, 61);
+    TEST_ASSERT_EQUAL(2, history.count);
+    TEST_ASSERT_TRUE(history.at(0).hasNozzle);
+    history.add(11000, 1, true, 220, true, 62);
+    TEST_ASSERT_FALSE(history.at(0).hasNozzle);
+    TEST_ASSERT_TRUE(history.at(0).hasBed);
+    TEST_ASSERT_TRUE(history.at(2).hasNozzle);
+    history.add(16000, -1, true, 200, false, 0);
+    TEST_ASSERT_FALSE(history.at(2).hasNozzle);
+    TEST_ASSERT_FALSE(history.at(3).hasNozzle);
+    history.add(47001, 1, true, 210, true, 60);
+    TEST_ASSERT_EQUAL(1, history.count);
+    history.clear();
+    for (unsigned int i = 0; i < 50; ++i) history.add(i * 5000, 0, true, float(i), true, 50);
+    TEST_ASSERT_EQUAL(48, history.count);
+    TEST_ASSERT_EQUAL(10000, history.at(0).at);
+    TEST_ASSERT_TRUE(idleDisplay(true, 59999, 0) == IdleDisplay::Awake);
+    TEST_ASSERT_TRUE(idleDisplay(true, 60000, 0) == IdleDisplay::Dim);
+    TEST_ASSERT_TRUE(idleDisplay(true, 180000, 0) == IdleDisplay::Screensaver);
+    TEST_ASSERT_TRUE(idleDisplay(false, 180000, 0) == IdleDisplay::Awake);
+    TEST_ASSERT_TRUE(idleDisplay(true, 59999, UINT32_MAX) == IdleDisplay::Dim);
+}
+
+void test_advanced_discovery_and_status() {
+    DynamicJsonDocument doc(8192);
+    TEST_ASSERT_FALSE(deserializeJson(doc, R"({"result":{"objects":["extruder","filament_motion_sensor e0_filament","filament_feed left","fan","fan&danger","defect_detection","unknown"]}})"));
+    TEST_ASSERT_EQUAL_STRING("/printer/objects/query?extruder&filament_motion_sensor%20e0_filament&filament_feed%20left&fan&defect_detection", buildAdvancedQuery(doc).c_str());
+    doc.clear();
+    TEST_ASSERT_FALSE(deserializeJson(doc, R"({"result":{"status":{
+        "filament_motion_sensor e0_filament":{"enabled":true,"filament_detected":false},
+        "filament_motion_sensor e1_filament":{"enabled":false,"filament_detected":true},
+        "filament_motion_sensor e2_filament":{"enabled":true},
+        "filament_feed left":{"extruder0":{"module_exist":true,"disable_auto":false,"channel_error":"jam"}},
+        "print_task_config":{"filament_vendor":["Vendor"],"filament_type":["PLA"]},
+        "extruder":{"extruder_index":0,"temperature":212,"switch_count":12,"error_count":2},
+        "extruder1":{"extruder_index":2,"temperature":200,"target":210},
+        "temperature_sensor cavity":{"temperature":36.5},"fan":{"speed":0.5},
+        "fan_generic cavity_fan":{"speed":1.1},"print_stats":{"filament_used":1234},
+        "defect_detection":{"main_enable":true,"clean_bed":{"enable":false,"sensitivity":"high"},"noodle":{"enable":true}},
+        "exception_manager":{"exceptions":[{"id":1,"index":2,"code":3,"level":4,"message":"blocked"}]}
+    }}})"));
+    AdvancedStatus s;
+    TEST_ASSERT_TRUE(parseAdvancedStatus(doc, s));
+    TEST_ASSERT_EQUAL(0, s.tools[0].sensor);
+    TEST_ASSERT_EQUAL(2, s.tools[1].sensor);
+    TEST_ASSERT_EQUAL(-1, s.tools[2].sensor);
+    TEST_ASSERT_EQUAL(1, s.tools[0].feeder);
+    TEST_ASSERT_EQUAL(0, s.tools[0].automatic);
+    TEST_ASSERT_EQUAL_STRING("jam", s.tools[0].feederError.c_str());
+    TEST_ASSERT_EQUAL_STRING("Vendor", s.tools[0].vendor.c_str());
+    TEST_ASSERT_EQUAL_STRING("PLA", s.tools[0].material.c_str());
+    TEST_ASSERT_TRUE(s.tools[0].hasTemperature);
+    TEST_ASSERT_FALSE(s.tools[0].hasTarget);
+    TEST_ASSERT_FALSE(s.tools[1].hasTemperature);
+    TEST_ASSERT_EQUAL(12, s.tools[0].switches);
+    TEST_ASSERT_EQUAL(2, s.tools[0].errors);
+    TEST_ASSERT_TRUE(s.hasChamber);
+    TEST_ASSERT_TRUE(s.hasPartFan);
+    TEST_ASSERT_FALSE(s.hasChamberFan);
+    TEST_ASSERT_TRUE(s.hasUsed);
+    TEST_ASSERT_EQUAL(1, s.ai);
+    TEST_ASSERT_EQUAL(0, s.aiChecks[0]);
+    TEST_ASSERT_EQUAL(1, s.aiChecks[1]);
+    TEST_ASSERT_EQUAL(-1, s.aiChecks[2]);
+    TEST_ASSERT_EQUAL_STRING("high", s.aiSensitivity[0].c_str());
+    TEST_ASSERT_EQUAL(1, s.exceptionCount);
+    TEST_ASSERT_EQUAL(3, s.exceptions[0].code);
+    TEST_ASSERT_EQUAL_STRING("blocked", s.exceptions[0].message.c_str());
+    doc.clear();
+    TEST_ASSERT_FALSE(parseAdvancedStatus(doc, s));
+    TEST_ASSERT_EQUAL(-1, s.tools[0].sensor);
+    TEST_ASSERT_EQUAL(-1, s.exceptionCount);
+}
+
+void test_job_metadata_mapping_and_paths() {
+    DynamicJsonDocument doc(4096);
+    TEST_ASSERT_FALSE(deserializeJson(doc, R"({"result":{"filename":"jobs/a b.gcode","estimated_time":1200,"filament_total":4321,"filament_weight":[1.5,2,3,4],"thumbnails":[{"width":96,"height":96,"size":6608,"relative_path":".thumbs/a b.png"}]}})"));
+    JobMetadata job;
+    TEST_ASSERT_FALSE(parseJobMetadata(doc, "other.gcode", job));
+    TEST_ASSERT_TRUE(parseJobMetadata(doc, "jobs/a b.gcode", job));
+    TEST_ASSERT_TRUE(job.hasEstimatedTime);
+    TEST_ASSERT_EQUAL(1200, job.estimatedTime);
+    TEST_ASSERT_TRUE(job.hasTotalMm);
+    TEST_ASSERT_EQUAL_STRING("jobs/.thumbs/a b.png", job.thumbnailPath.c_str());
+    TEST_ASSERT_EQUAL_STRING("jobs/.thumbs/a%20b.png", urlEncode(job.thumbnailPath, true).c_str());
+    TEST_ASSERT_EQUAL_STRING("jobs%2Fa%20b.gcode", urlEncode("jobs/a b.gcode", false).c_str());
+    AdvancedStatus advanced{};
+    advanced.mapCount = 4;
+    advanced.map[0] = 2; advanced.map[1] = 1; advanced.map[2] = 2; advanced.map[3] = 0;
+    double weights[4];
+    TEST_ASSERT_TRUE(plannedToolWeights(job, advanced, weights));
+    TEST_ASSERT_FLOAT_WITHIN(0.001, 4, weights[0]);
+    TEST_ASSERT_FLOAT_WITHIN(0.001, 2, weights[1]);
+    TEST_ASSERT_FLOAT_WITHIN(0.001, 4.5, weights[2]);
+    TEST_ASSERT_FLOAT_WITHIN(0.001, 0, weights[3]);
+    advanced.mapCount = 3;
+    TEST_ASSERT_FALSE(plannedToolWeights(job, advanced, weights));
+    doc["result"]["thumbnails"][0]["relative_path"] = "../secret.png";
+    doc["result"]["filament_weight"][1] = -1;
+    TEST_ASSERT_TRUE(parseJobMetadata(doc, "jobs/a b.gcode", job));
+    TEST_ASSERT_TRUE(job.thumbnailPath.empty());
+    TEST_ASSERT_EQUAL(0, job.weightCount);
+    TEST_ASSERT_FALSE(safeRelativePath("/absolute"));
+    TEST_ASSERT_FALSE(safeRelativePath("a/../b"));
+    TEST_ASSERT_FALSE(safeRelativePath("a//b"));
+    TEST_ASSERT_FALSE(safeRelativePath("a\\b"));
+    TEST_ASSERT_TRUE(safeRelativePath("a/.thumbs/b.png"));
+}
+
+void test_thumbnail_structure_validation() {
+    uint8_t png[] = {
+        137,80,78,71,13,10,26,10,
+        0,0,0,13,'I','H','D','R',0,0,0,96,0,0,0,96,8,6,0,0,0,0,0,0,0,
+        0,0,0,1,'I','D','A','T',0,0,0,0,0,
+        0,0,0,0,'I','E','N','D',0,0,0,0
+    };
+    TEST_ASSERT_TRUE(validThumbnailPng(png, sizeof(png)));
+    TEST_ASSERT_FALSE(validThumbnailPng(png, sizeof(png) - 1));
+    png[19] = 95;
+    TEST_ASSERT_FALSE(validThumbnailPng(png, sizeof(png)));
+    png[19] = 96;
+    png[28] = 1;
+    TEST_ASSERT_FALSE(validThumbnailPng(png, sizeof(png)));
+    png[28] = 0;
+    png[25] = 3;
+    TEST_ASSERT_FALSE(validThumbnailPng(png, sizeof(png)));
+    png[25] = 6;
+    png[33] = 255;
+    TEST_ASSERT_FALSE(validThumbnailPng(png, sizeof(png)));
 }
 
 int main() {
@@ -194,6 +411,12 @@ int main() {
     RUN_TEST(test_settings_round_trip_and_corruption);
     RUN_TEST(test_setup_timeout_and_recovery);
     RUN_TEST(test_optional_printer_fields_and_discovery);
+    RUN_TEST(test_u1_tool_and_filament_color);
     RUN_TEST(test_navigation_and_setup_button);
+    RUN_TEST(test_finish_time_and_alerts);
+    RUN_TEST(test_temperature_history_and_idle_policy);
+    RUN_TEST(test_advanced_discovery_and_status);
+    RUN_TEST(test_job_metadata_mapping_and_paths);
+    RUN_TEST(test_thumbnail_structure_validation);
     return UNITY_END();
 }

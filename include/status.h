@@ -29,7 +29,10 @@ struct PrinterStatus {
     double speed_factor = 0;
     bool has_feedrate = false;
     double feedrate = 0;
-    std::string active_tool;
+    int tool_index = -1;
+    bool tool_physically_active = false;
+    std::string filament_color;
+    std::string filament_colors[4];
     std::string message;
     bool details_available = false;
     bool has_layer = false;
@@ -116,7 +119,8 @@ inline bool knownExtruder(const std::string &name) {
            name == "extruder2" || name == "extruder3";
 }
 
-inline std::string buildOptionalQuery(JsonDocument &document) {
+inline std::string buildOptionalQuery(JsonDocument &document, bool &hasFilamentConfig) {
+    hasFilamentConfig = false;
     JsonArrayConst objects = document["result"]["objects"].as<JsonArrayConst>();
     if (objects.isNull()) return "";
     std::string query;
@@ -127,7 +131,8 @@ inline std::string buildOptionalQuery(JsonDocument &document) {
         if (name == "toolhead") item = "toolhead=extruder";
         else if (name == "gcode_move") item = "gcode_move=speed,speed_factor";
         else if (name == "display_status") item = "display_status=message";
-        else if (knownExtruder(name)) item = name + "=temperature,target,power";
+        else if (knownExtruder(name)) item = name;
+        else if (name == "print_task_config") hasFilamentConfig = true;
         if (!item.empty()) {
             if (!query.empty()) query += "&";
             query += item;
@@ -140,7 +145,10 @@ inline bool parseOptionalStatus(JsonDocument &document, PrinterStatus &out) {
     out.details_available = false;
     out.has_speed = false;
     out.has_feedrate = false;
-    out.active_tool.clear();
+    out.tool_index = -1;
+    out.tool_physically_active = false;
+    out.filament_color.clear();
+    for (std::string &color : out.filament_colors) color.clear();
     out.has_nozzle = false;
     out.has_nozzle_power = false;
     JsonObjectConst root = document["result"]["status"].as<JsonObjectConst>();
@@ -159,8 +167,28 @@ inline bool parseOptionalStatus(JsonDocument &document, PrinterStatus &out) {
     if (root["toolhead"]["extruder"].is<const char *>()) {
         std::string name = root["toolhead"]["extruder"].as<const char *>();
         if (knownExtruder(name)) {
-            out.active_tool = name;
             JsonObjectConst nozzle = root[name.c_str()].as<JsonObjectConst>();
+            JsonVariantConst physical = nozzle["real_extruder_stats"];
+            bool identityAvailable = true;
+            if (!physical.isNull()) {
+                JsonArrayConst status = physical.as<JsonArrayConst>();
+                identityAvailable = !status.isNull() && status.size() >= 2 &&
+                    status[0].is<const char *>() && status[1].is<int>() &&
+                    !status[1].is<bool>() && status[1].as<int>() == 0;
+                if (identityAvailable) {
+                    name = status[0].as<const char *>();
+                    identityAvailable = knownExtruder(name);
+                    nozzle = root[name.c_str()].as<JsonObjectConst>();
+                    out.tool_physically_active = identityAvailable;
+                }
+            }
+            JsonVariantConst index = nozzle["extruder_index"];
+            if (identityAvailable && index.is<int>() && !index.is<bool>() &&
+                index.as<int>() >= 0 && index.as<int>() < 4) {
+                out.tool_index = index.as<int>();
+            } else {
+                out.tool_physically_active = false;
+            }
             double temperature, target, power;
             if (jsonNumber(nozzle["temperature"], temperature) && jsonNumber(nozzle["target"], target) &&
                 temperature >= -273 && temperature <= 9999 && target >= 0 && target <= 9999) {
@@ -178,4 +206,28 @@ inline bool parseOptionalStatus(JsonDocument &document, PrinterStatus &out) {
         out.message = root["display_status"]["message"].as<const char *>();
     }
     return true;
+}
+
+inline void parseFilamentConfig(JsonDocument &document, PrinterStatus &out) {
+    out.filament_color.clear();
+    JsonObjectConst config = document["result"]["status"]["print_task_config"].as<JsonObjectConst>();
+    for (int i = 0; i < 4; ++i) {
+        out.filament_colors[i].clear();
+        JsonVariantConst exists = config["filament_exist"][i];
+        JsonVariantConst material = config["filament_type"][i];
+        JsonVariantConst color = config["filament_color_rgba"][i];
+        if (!exists.is<bool>() || !exists.as<bool>() || !material.is<const char *>() ||
+            !color.is<const char *>()) continue;
+        std::string type = material.as<const char *>();
+        std::string rgba = color.as<const char *>();
+        if (type.empty() || type == "NONE" || (rgba.size() != 6 && rgba.size() != 8)) continue;
+        bool valid = true;
+        for (char c : rgba) {
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                  (c >= 'A' && c <= 'F'))) valid = false;
+        }
+        if (valid) out.filament_colors[i] = "#" + rgba.substr(0, 6);
+    }
+    if (out.tool_index >= 0 && out.tool_index < 4)
+        out.filament_color = out.filament_colors[out.tool_index];
 }
