@@ -1,36 +1,47 @@
 #include <Arduino.h>
 #include <Arduino_GFX_Library.h>
-#include <ArduinoJson.h>
-#include <HTTPClient.h>
 #include <WiFi.h>
-#include "status.h"
 #include "portal.h"
 #include "setup_policy.h"
+#include "button.h"
+#include "display_ui.h"
 
 Arduino_DataBus *bus = new Arduino_ESP32PAR8Q(7, 6, 8, 9, 39, 40, 41, 42, 45, 46, 47, 48);
 Arduino_GFX *display = new Arduino_ST7789(bus, 5, 0, true, 170, 320, 35, 0, 35, 0);
 
-static const char *query = "/printer/objects/query?print_stats=state,filename,print_duration,info"
-                           "&virtual_sdcard=progress&webhooks=state&heater_bed=temperature,target";
-static unsigned long lastPoll = 0;
 static unsigned long lastWifiAttempt = 0;
 static unsigned long disconnectedAt = 0;
 static unsigned long setupStarted = 0;
-static unsigned long buttonStarted = 0;
-static bool firstPoll = true;
+static unsigned long wifiConnectedAt = 0;
 static bool wifiWasConnected = false;
-static bool buttonHandled = false;
 static bool autoSetupAttempted = false;
 static bool portalReady = false;
+static bool monitorReady = false;
+static bool renderedStale = false;
 static Portal portal;
-static const unsigned long pollInterval = 5000;
+static Monitor monitor;
+static MonitorSnapshot latest;
+static uint32_t snapshotSequence = 0;
+static UiState ui;
+static Button bootButton(5000);
+static Button nextButton;
 
-static void showAddress() {
-    if (WiFi.status() != WL_CONNECTED) return;
-    display->setTextSize(1);
-    display->setTextColor(WHITE);
-    display->setCursor(190, 8);
-    display->print(WiFi.localIP().toString());
+static bool isStale() {
+    return printerDataStale(latest.online, millis(), latest.sampledAt);
+}
+
+static void drawCurrent() {
+    bool wifi = WiFi.status() == WL_CONNECTED;
+    MonitorSnapshot visible = latest;
+    if (isStale()) {
+        visible.online = false;
+        visible.printer = PrinterStatus{};
+        visible.connection = "Printer data stale";
+    }
+    if (portal.configured() && !monitorReady) visible.connection = "Monitor task failed";
+    renderMonitor(*display, ui, visible, wifi, wifi ? WiFi.RSSI() : 0,
+                  wifi ? WiFi.localIP().toString() : "");
+    renderedStale = isStale();
 }
 
 static void line(int y, const String &text, uint16_t color = WHITE, int size = 2) {
@@ -48,91 +59,8 @@ static String clipped(String text, unsigned int length) {
 static void showMessage(const String &title, const String &detail) {
     display->fillScreen(BLACK);
     line(8, "SnapMonitor", CYAN);
-    showAddress();
     line(45, clipped(title, 25), YELLOW);
     line(75, clipped(detail, 50), WHITE, 1);
-}
-
-static void showStatus(const PrinterStatus &s) {
-    display->fillScreen(BLACK);
-    line(5, "SnapMonitor", CYAN);
-    showAddress();
-    String state(s.state.c_str());
-    if (!s.klipper_state.empty() && s.klipper_state != "ready") {
-        state = "Klipper: " + String(s.klipper_state.c_str());
-    }
-    line(27, clipped(state, 25), YELLOW);
-    String filename(s.filename.c_str());
-    if (filename.isEmpty()) filename = "No file";
-    line(51, clipped(filename, 50), WHITE, 1);
-
-    if (s.has_progress) {
-        char text[24];
-        snprintf(text, sizeof(text), "%.0f%%", s.progress * 100);
-        line(68, text, WHITE, 3);
-        display->drawRect(120, 73, 190, 18, WHITE);
-        int width = static_cast<int>(186 * s.progress);
-        if (width > 0) display->fillRect(122, 75, width, 14, GREEN);
-    } else {
-        line(70, "Progress: --", WHITE, 2);
-    }
-
-    if (s.has_remaining) {
-        char text[32];
-        unsigned long minutes = s.remaining_seconds / 60;
-        snprintf(text, sizeof(text), "ETA ~%luh %02lum", minutes / 60, minutes % 60);
-        line(101, text);
-    } else {
-        line(101, "ETA --");
-    }
-    if (s.has_bed) {
-        char text[32];
-        snprintf(text, sizeof(text), "Bed %.0f/%.0f C", s.bed_temperature, s.bed_target);
-        line(126, text, WHITE, 1);
-    } else {
-        line(126, "Bed --", WHITE, 1);
-    }
-    if (s.has_layer) {
-        char text[32];
-        snprintf(text, sizeof(text), "Layer %d/%d", s.current_layer, s.total_layers);
-        line(145, text, WHITE, 1);
-    } else {
-        line(145, "Layer --", WHITE, 1);
-    }
-}
-
-static void pollPrinter() {
-    WiFiClient client;
-    HTTPClient http;
-    const Settings &settings = portal.settings();
-    String url = String("http://") + settings.printerHost.c_str() + ":" + String(settings.printerPort) + query;
-    http.setConnectTimeout(4000);
-    http.setTimeout(4000);
-    http.useHTTP10(true);
-    if (!http.begin(client, url)) {
-        showMessage("Printer unavailable", "Could not start HTTP request");
-        return;
-    }
-    if (!settings.apiKey.empty()) http.addHeader("X-Api-Key", settings.apiKey.c_str());
-    int code = http.GET();
-    if (code != HTTP_CODE_OK) {
-        if (code == 401 || code == 403) {
-            showMessage("Access denied", "Check API key / trusted clients");
-        } else {
-            showMessage("Printer unavailable", "HTTP error " + String(code));
-        }
-        http.end();
-        return;
-    }
-    DynamicJsonDocument doc(16384);
-    DeserializationError error = deserializeJson(doc, http.getStream());
-    PrinterStatus status;
-    if (error || !parseStatus(doc, status)) {
-        showMessage("Invalid printer data", error ? String(error.c_str()) : "Missing print state");
-    } else {
-        showStatus(status);
-    }
-    http.end();
 }
 
 static void showSetup() {
@@ -168,6 +96,7 @@ void setup() {
     display->setRotation(1);
     display->setTextWrap(false);
     pinMode(0, INPUT_PULLUP);
+    pinMode(14, INPUT_PULLUP);
     WiFi.persistent(false);
     WiFi.mode(WIFI_STA);
     WiFi.disconnect(false, false);
@@ -179,9 +108,12 @@ void setup() {
     }
     disconnectedAt = lastWifiAttempt = millis();
     if (portal.configured()) {
+        monitorReady = monitor.start(portal.settings());
+        if (!monitorReady) latest.connection = "Monitor task failed";
         WiFi.begin(portal.settings().ssid.c_str(), portal.settings().wifiPassword.c_str());
         showMessage("Connecting Wi-Fi", "Please wait");
     } else {
+        latest.connection = "Not configured";
         openSetup();
     }
 }
@@ -192,15 +124,16 @@ void loop() {
         return;
     }
     unsigned long now = millis();
-    if (digitalRead(0) == LOW) {
-        if (!buttonStarted) buttonStarted = now;
-        if (!buttonHandled && now - buttonStarted >= 5000) {
-            buttonHandled = true;
-            openSetup();
-        }
-    } else {
-        buttonStarted = 0;
-        buttonHandled = false;
+    ButtonEvent boot = bootButton.update(digitalRead(0) == LOW, now);
+    ButtonEvent next = nextButton.update(digitalRead(14) == LOW, now);
+    if (boot == ButtonEvent::Long) openSetup();
+    else if (!portal.active() && boot == ButtonEvent::Short) {
+        ui.toggleSize();
+        drawCurrent();
+    }
+    if (!portal.active() && next == ButtonEvent::Short) {
+        ui.next();
+        drawCurrent();
     }
 
     if (setupExpired(portal.active(), now, setupStarted)) {
@@ -209,9 +142,10 @@ void loop() {
             delay(1000);
             return;
         }
-        firstPoll = true;
         if (WiFi.status() != WL_CONNECTED) {
             showMessage("Setup timed out", "Hold BOOT 5 seconds to retry");
+        } else {
+            drawCurrent();
         }
     }
     portal.handle();
@@ -220,7 +154,9 @@ void loop() {
         if (wifiWasConnected) {
             if (!portal.active()) showMessage("Wi-Fi disconnected", "Reconnecting...");
             wifiWasConnected = false;
-            firstPoll = true;
+            latest.online = false;
+            latest.printer = PrinterStatus{};
+            latest.connection = "Wi-Fi disconnected";
             disconnectedAt = now;
             autoSetupAttempted = portal.active();
         }
@@ -235,15 +171,22 @@ void loop() {
         delay(10);
         return;
     }
-    wifiWasConnected = true;
-    if (portal.active()) {
-        delay(10);
-        return;
+    if (!wifiWasConnected) {
+        wifiWasConnected = true;
+        wifiConnectedAt = millis();
+        latest.online = false;
+        latest.printer = PrinterStatus{};
+        latest.connection = "Waiting for printer";
+        if (!portal.active()) drawCurrent();
     }
-    if (firstPoll || now - lastPoll >= pollInterval) {
-        pollPrinter();
-        lastPoll = millis();
-        firstPoll = false;
+    MonitorSnapshot incoming;
+    if (monitorReady && monitor.read(incoming, snapshotSequence) &&
+        int32_t(incoming.sampledAt - wifiConnectedAt) >= 0) {
+        latest = incoming;
+        if (!portal.active()) drawCurrent();
+    }
+    if (!portal.active() && isStale() != renderedStale) {
+        drawCurrent();
     }
     delay(10);
 }
