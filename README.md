@@ -14,9 +14,10 @@ is a similar status display; this is independent firmware, not PopKnomi software
    To select a port explicitly, add `--upload-port COM5` (or your device's port).
    If necessary, hold BOOT while plugging in the board to enter download mode.
 2. On first startup, join the `SnapMonitor-...` Wi-Fi hotspot shown on the
-   display, using the unique password also shown there. Your phone may say this
+   display. **The hotspot has no Wi-Fi password.** Your phone may say this
    network has no internet; remain connected. Open **http://192.168.4.1/** in
-   a browser and sign in with username `admin` and the same displayed password.
+   a browser and sign in with username `admin` and the separate page password
+   shown on the display.
 3. Enter the 2.4 GHz Wi-Fi SSID and password and the U1's IP address. Start
    with port 80 and leave the API key blank unless required. For an open
    network select the open-network checkbox. Save; the device restarts.
@@ -30,16 +31,18 @@ To reveal the login password again or recover after changing Wi-Fi, hold the
 board's **BOOT/GPIO0 button** for five seconds while it is running. The setup
 hotspot and password appear on screen. If configured Wi-Fi cannot connect for
 30 seconds, the hotspot also starts automatically while the device continues
-retrying. The hotspot stays up while Wi-Fi is disconnected; when Wi-Fi is
-connected it closes after ten minutes. Saving settings restarts the board.
+retrying. The hotspot closes after ten minutes whether or not Wi-Fi connects;
+hold BOOT again to reopen it. Saving settings restarts the board.
 No automatic captive-portal redirect is provided: enter the URL explicitly.
 
-The hotspot uses a device-generated WPA2 password; the settings page requires
-that password even on the LAN. Anyone with physical access can reveal it.
-The page and printer connection use **unencrypted HTTP**: login credentials,
-Wi-Fi settings and API keys can be intercepted on the network, especially on
-the LAN. Use only a trusted network, never expose these services to the
-internet, and prefer the protected setup hotspot when entering credentials.
+The setup hotspot is **open and unencrypted**. Nearby people can connect and
+intercept traffic, including the page login, home Wi-Fi password and API key.
+Use it only in a private place; the ten-minute timeout limits its availability,
+not the risk while it is active. The settings page uses a separate generated
+password, including on the LAN, but its HTTP login does not encrypt traffic.
+Anyone with physical access can reveal the password. The printer connection is
+also **unencrypted HTTP**. Use only a trusted LAN and never expose either
+service to the internet.
 Credentials are stored in the ESP32's nonvolatile storage, not encrypted by
 this firmware; someone with physical/flash access can extract them. Erase
 device flash before giving it away. Open networks are supported but provide no

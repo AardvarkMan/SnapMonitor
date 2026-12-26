@@ -55,16 +55,21 @@ bool Portal::begin() {
 
 bool Portal::startSetup() {
     if (apActive) return true;
-    if (!WiFi.mode(WIFI_AP_STA) || !WiFi.softAP(apName.c_str(), accessPassword.c_str(), 1, false, 2)) return false;
+    if (!WiFi.mode(WIFI_AP_STA)) return false;
+    if (!WiFi.softAP(apName.c_str(), nullptr, 1, false, 2)) {
+        WiFi.mode(WIFI_STA);
+        return false;
+    }
     apActive = true;
     return true;
 }
 
-void Portal::stopSetup() {
-    if (!apActive) return;
+bool Portal::stopSetup() {
+    if (!apActive) return true;
     WiFi.softAPdisconnect(true);
-    WiFi.mode(WIFI_STA);
+    if (!WiFi.mode(WIFI_STA) || WiFi.getMode() != WIFI_STA) return false;
     apActive = false;
+    return true;
 }
 
 void Portal::handle() {

@@ -1,6 +1,7 @@
 #include <unity.h>
 #include "status.h"
 #include "settings.h"
+#include "setup_policy.h"
 
 void setUp() {}
 void tearDown() {}
@@ -96,11 +97,25 @@ void test_settings_round_trip_and_corruption() {
     TEST_ASSERT_EQUAL_STRING(original.ssid.c_str(), decoded.ssid.c_str());
 }
 
+void test_setup_timeout_and_recovery() {
+    TEST_ASSERT_FALSE(autoSetupDue(false, false, false, 30000, 0));
+    TEST_ASSERT_FALSE(autoSetupDue(true, false, false, 29999, 0));
+    TEST_ASSERT_TRUE(autoSetupDue(true, false, false, 30000, 0));
+    TEST_ASSERT_FALSE(autoSetupDue(true, true, true, 600001, 0));
+    TEST_ASSERT_FALSE(autoSetupDue(true, false, true, 600001, 0));
+    TEST_ASSERT_TRUE(autoSetupDue(true, false, false, 30000, 0));
+    TEST_ASSERT_FALSE(setupExpired(true, 599999, 0));
+    TEST_ASSERT_TRUE(setupExpired(true, 600000, 0));
+    TEST_ASSERT_FALSE(setupExpired(false, 600000, 0));
+    TEST_ASSERT_TRUE(setupExpired(true, 599990, UINT32_MAX - 9));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_printing_and_paused_estimates);
     RUN_TEST(test_missing_invalid_or_inactive_values);
     RUN_TEST(test_settings_validation);
     RUN_TEST(test_settings_round_trip_and_corruption);
+    RUN_TEST(test_setup_timeout_and_recovery);
     return UNITY_END();
 }

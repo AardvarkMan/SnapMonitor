@@ -5,6 +5,7 @@
 #include <WiFi.h>
 #include "status.h"
 #include "portal.h"
+#include "setup_policy.h"
 
 Arduino_DataBus *bus = new Arduino_ESP32PAR8Q(7, 6, 8, 9, 39, 40, 41, 42, 45, 46, 47, 48);
 Arduino_GFX *display = new Arduino_ST7789(bus, 5, 0, true, 170, 320, 35, 0, 35, 0);
@@ -19,6 +20,7 @@ static unsigned long buttonStarted = 0;
 static bool firstPoll = true;
 static bool wifiWasConnected = false;
 static bool buttonHandled = false;
+static bool autoSetupAttempted = false;
 static bool portalReady = false;
 static Portal portal;
 static const unsigned long pollInterval = 5000;
@@ -137,8 +139,9 @@ static void showSetup() {
     display->fillScreen(BLACK);
     line(5, "Setup hotspot", CYAN);
     line(30, portal.setupName(), WHITE, 1);
-    line(48, "Wi-Fi / admin password:", WHITE, 1);
-    line(63, portal.setupPassword(), YELLOW, 2);
+    line(44, "Open Wi-Fi (no password)", WHITE, 1);
+    line(55, "Page password:", WHITE, 1);
+    line(68, portal.setupPassword(), YELLOW, 2);
     line(94, "http://192.168.4.1", WHITE, 1);
     line(111, "Login: admin", WHITE, 1);
     if (portal.invalidStorage()) line(130, "Saved settings invalid", YELLOW, 1);
@@ -146,6 +149,7 @@ static void showSetup() {
 }
 
 static void openSetup() {
+    autoSetupAttempted = true;
     if (portal.startSetup()) {
         setupStarted = millis();
         showSetup();
@@ -187,7 +191,6 @@ void loop() {
         delay(1000);
         return;
     }
-    portal.handle();
     unsigned long now = millis();
     if (digitalRead(0) == LOW) {
         if (!buttonStarted) buttonStarted = now;
@@ -200,14 +203,28 @@ void loop() {
         buttonHandled = false;
     }
 
+    if (setupExpired(portal.active(), now, setupStarted)) {
+        if (!portal.stopSetup()) {
+            showMessage("Hotspot still active", "Restart device now");
+            delay(1000);
+            return;
+        }
+        firstPoll = true;
+        if (WiFi.status() != WL_CONNECTED) {
+            showMessage("Setup timed out", "Hold BOOT 5 seconds to retry");
+        }
+    }
+    portal.handle();
+
     if (WiFi.status() != WL_CONNECTED) {
         if (wifiWasConnected) {
             if (!portal.active()) showMessage("Wi-Fi disconnected", "Reconnecting...");
             wifiWasConnected = false;
             firstPoll = true;
             disconnectedAt = now;
+            autoSetupAttempted = portal.active();
         }
-        if (portal.configured() && now - disconnectedAt >= 30000 && !portal.active()) {
+        if (autoSetupDue(portal.configured(), portal.active(), autoSetupAttempted, now, disconnectedAt)) {
             openSetup();
         }
         if (portal.configured() && now - lastWifiAttempt >= 15000) {
@@ -220,13 +237,8 @@ void loop() {
     }
     wifiWasConnected = true;
     if (portal.active()) {
-        if (now - setupStarted >= 600000) {
-            portal.stopSetup();
-            firstPoll = true;
-        } else {
-            delay(10);
-            return;
-        }
+        delay(10);
+        return;
     }
     if (firstPoll || now - lastPoll >= pollInterval) {
         pollPrinter();

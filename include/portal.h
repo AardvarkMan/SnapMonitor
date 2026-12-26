@@ -10,7 +10,7 @@ public:
     bool begin();
     void handle();
     bool startSetup();
-    void stopSetup();
+    bool stopSetup();
     bool active() const { return apActive; }
     bool configured() const { return hasSettings; }
     bool invalidStorage() const { return corruptSettings; }
