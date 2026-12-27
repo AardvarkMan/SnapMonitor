@@ -3,7 +3,7 @@
 #include <HTTPClient.h>
 #include <WiFi.h>
 
-static const char *coreQuery = "/printer/objects/query?print_stats=state,filename,print_duration,total_duration,info,message"
+static const char *coreQuery = "/printer/objects/query?print_stats=state,filename,print_duration,total_duration,filament_used,info,message"
                                "&virtual_sdcard=progress&webhooks=state,state_message&heater_bed=temperature,target,power";
 
 static int getJson(const Settings &settings, const String &path, JsonDocument &doc, String *date = nullptr) {

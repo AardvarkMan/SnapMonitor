@@ -25,6 +25,10 @@ struct PrinterStatus {
     double nozzle_power = 0;
     bool has_elapsed = false;
     unsigned long elapsed_seconds = 0;
+    bool has_print_duration = false;
+    unsigned long print_seconds = 0;
+    bool has_filament_used = false;
+    double filament_used_mm = 0;
     bool has_speed = false;
     double speed_factor = 0;
     bool has_feedrate = false;
@@ -39,6 +43,11 @@ struct PrinterStatus {
     int current_layer = 0;
     int total_layers = 0;
 };
+
+inline bool confirmedPrintComplete(const PrinterStatus &status) {
+    return status.state == "complete" &&
+        (status.klipper_state.empty() || status.klipper_state == "ready");
+}
 
 inline bool jsonNumber(JsonVariantConst value, double &out) {
     if (value.isNull() || value.is<bool>() || !value.is<double>()) return false;
@@ -69,23 +78,35 @@ inline bool parseStatus(JsonDocument &document, PrinterStatus &out) {
     }
 
     const bool active = next.state == "printing" || next.state == "paused";
-    double progress;
-    if ((active || next.state == "complete") &&
+    double progress = 0;
+    if (confirmedPrintComplete(next)) {
+        next.has_progress = true;
+        next.progress = 1;
+    } else if (active &&
         jsonNumber(root["virtual_sdcard"]["progress"], progress) &&
         progress >= 0 && progress <= 1) {
         next.has_progress = true;
         next.progress = progress;
     }
 
-    double elapsed;
+    double printDuration;
     double totalDuration;
     if (jsonNumber(stats["total_duration"], totalDuration) && totalDuration >= 0 && totalDuration <= 315360000) {
         next.has_elapsed = true;
         next.elapsed_seconds = static_cast<unsigned long>(totalDuration);
     }
+    bool hasPrintDurationValue = jsonNumber(stats["print_duration"], printDuration);
+    if (hasPrintDurationValue && printDuration >= 0 && printDuration <= 315360000) {
+        next.has_print_duration = true;
+        next.print_seconds = static_cast<unsigned long>(printDuration);
+    }
+    if (jsonNumber(stats["filament_used"], next.filament_used_mm) &&
+        next.filament_used_mm >= 0 && next.filament_used_mm <= 1000000000) {
+        next.has_filament_used = true;
+    }
     if (active && next.has_progress && progress >= 0.01 && progress < 1 &&
-        jsonNumber(stats["print_duration"], elapsed) && elapsed >= 60) {
-        double remaining = elapsed * (1.0 - progress) / progress;
+        hasPrintDurationValue && printDuration >= 60) {
+        double remaining = printDuration * (1.0 - progress) / progress;
         // Avoid overflow and nonsensical estimates above one year.
         if (std::isfinite(remaining) && remaining <= 31536000) {
             next.has_remaining = true;

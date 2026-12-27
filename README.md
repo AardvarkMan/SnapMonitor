@@ -47,6 +47,22 @@ the printer server's clock being correct and cannot account for future pauses.
 No clock server is contacted. If the printer's clock or `Date` header is
 missing or invalid, the finish shows `--`.
 
+When the printer reports `complete` and Klipper is ready (or its state is not
+reported), the display switches once to **Print Complete** at 100%, even if
+the virtual SD position has reset. It shows the filename, actual print time,
+elapsed time including heating and pauses, reported filament used, and the
+job thumbnail if available. Missing statistics show `--` and an unavailable
+thumbnail shows `NO IMAGE`. Print time excludes initialization and pauses;
+filament used is the printer's reported extrusion length, not a weighed
+measurement. Long filenames and values are truncated.
+
+GPIO14 still moves to the next page, and BOOT returns to the completion page
+while the printer continues reporting completion. The automatic switch occurs
+once per observed completion, so it does not interrupt later navigation or
+repeat merely because the connection drops and returns. Canceled or errored
+jobs do not trigger it. The page is not a permanent job history: it clears
+when the printer reports another state or data becomes unavailable or stale.
+
 The other screens use larger text for their main values. Temperatures shows
 the bed and the reported extruder, their targets and heater power state.
 `HEATING` means the latest reported heater PWM is
