@@ -55,6 +55,72 @@ void test_missing_invalid_or_inactive_values() {
     TEST_ASSERT_FALSE(readStatus(R"({"result":{"status":{"virtual_sdcard":{"progress":0.5}}}})", s));
 }
 
+void test_confirmed_completion_and_final_statistics() {
+    PrinterStatus s;
+    TEST_ASSERT_TRUE(readStatus(R"({"result":{"status":{"print_stats":{"state":"complete","filename":"part.gcode","print_duration":600,"total_duration":750,"filament_used":1234},"virtual_sdcard":{"progress":0},"webhooks":{"state":"ready"}}}})", s));
+    TEST_ASSERT_TRUE(confirmedPrintComplete(s));
+    TEST_ASSERT_TRUE(s.has_progress);
+    TEST_ASSERT_FLOAT_WITHIN(0.0001, 1, s.progress);
+    TEST_ASSERT_FALSE(s.has_remaining);
+    TEST_ASSERT_TRUE(s.has_print_duration);
+    TEST_ASSERT_EQUAL(600, s.print_seconds);
+    TEST_ASSERT_TRUE(s.has_elapsed);
+    TEST_ASSERT_EQUAL(750, s.elapsed_seconds);
+    TEST_ASSERT_TRUE(s.has_filament_used);
+    TEST_ASSERT_FLOAT_WITHIN(0.0001, 1234, s.filament_used_mm);
+    TEST_ASSERT_TRUE(readStatus(R"({"result":{"status":{"print_stats":{"state":"complete","print_duration":null,"filament_used":-1}}}})", s));
+    TEST_ASSERT_TRUE(s.has_progress);
+    TEST_ASSERT_FLOAT_WITHIN(0.0001, 1, s.progress);
+    TEST_ASSERT_FALSE(s.has_print_duration);
+    TEST_ASSERT_FALSE(s.has_elapsed);
+    TEST_ASSERT_FALSE(s.has_filament_used);
+    TEST_ASSERT_TRUE(readStatus(R"({"result":{"status":{"print_stats":{"state":"complete"},"webhooks":{"state":"shutdown"},"virtual_sdcard":{"progress":1}}}})", s));
+    TEST_ASSERT_FALSE(confirmedPrintComplete(s));
+    TEST_ASSERT_FALSE(s.has_progress);
+    TEST_ASSERT_TRUE(readStatus(R"({"result":{"status":{"print_stats":{"state":"cancelled"},"virtual_sdcard":{"progress":1}}}})", s));
+    TEST_ASSERT_FALSE(confirmedPrintComplete(s));
+    TEST_ASSERT_FALSE(s.has_progress);
+    TEST_ASSERT_TRUE(readStatus(R"({"result":{"status":{"print_stats":{"state":"error"},"virtual_sdcard":{"progress":1}}}})", s));
+    TEST_ASSERT_FALSE(confirmedPrintComplete(s));
+    TEST_ASSERT_FALSE(s.has_progress);
+}
+
+void test_completion_navigation_is_one_shot() {
+    UiState ui;
+    PrinterStatus s;
+    ui.next();
+    s.state = "printing";
+    s.klipper_state = "ready";
+    ui.observeStatus(true, s);
+    TEST_ASSERT_EQUAL(1, ui.screen);
+    s.state = "complete";
+    ui.observeStatus(false, s);
+    TEST_ASSERT_EQUAL(1, ui.screen);
+    s.klipper_state = "shutdown";
+    ui.observeStatus(true, s);
+    TEST_ASSERT_EQUAL(1, ui.screen);
+    s.klipper_state = "ready";
+    ui.observeStatus(true, s);
+    TEST_ASSERT_EQUAL(0, ui.screen);
+    ui.next();
+    ui.observeStatus(true, s);
+    TEST_ASSERT_EQUAL(1, ui.screen);
+    ui.observeStatus(false, PrinterStatus{});
+    ui.observeStatus(true, s);
+    TEST_ASSERT_EQUAL(1, ui.screen);
+    s.state = "cancelled";
+    ui.observeStatus(true, s);
+    TEST_ASSERT_EQUAL(1, ui.screen);
+    s.state = "error";
+    ui.observeStatus(true, s);
+    TEST_ASSERT_EQUAL(1, ui.screen);
+    s.state = "printing";
+    ui.observeStatus(true, s);
+    s.state = "complete";
+    ui.observeStatus(true, s);
+    TEST_ASSERT_EQUAL(0, ui.screen);
+}
+
 void test_settings_validation() {
     Settings s;
     s.ssid = "Home";
@@ -407,6 +473,8 @@ int main() {
     UNITY_BEGIN();
     RUN_TEST(test_printing_and_paused_estimates);
     RUN_TEST(test_missing_invalid_or_inactive_values);
+    RUN_TEST(test_confirmed_completion_and_final_statistics);
+    RUN_TEST(test_completion_navigation_is_one_shot);
     RUN_TEST(test_settings_validation);
     RUN_TEST(test_settings_round_trip_and_corruption);
     RUN_TEST(test_setup_timeout_and_recovery);

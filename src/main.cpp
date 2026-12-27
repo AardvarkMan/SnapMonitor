@@ -213,6 +213,7 @@ void loop() {
     if (monitorReady && monitor.read(incoming, snapshotSequence) &&
         int32_t(incoming.sampledAt - wifiConnectedAt) >= 0) {
         latest = incoming;
+        ui.observeStatus(latest.online && !isStale(), latest.printer);
         if (!portal.active()) drawCurrent();
     }
     if (!portal.active() && isStale() != renderedStale) {

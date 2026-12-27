@@ -68,10 +68,10 @@ void swatch(Arduino_GFX &d, int x, int y, int w, int h, const std::string &color
     }
 }
 
-void header(Arduino_GFX &d, const char *title, const MonitorSnapshot &s) {
+void header(Arduino_GFX &d, const char *title, const MonitorSnapshot &s, bool largeTitle = false) {
     d.fillScreen(BG);
     d.fillRect(0, 0, 320, 22, PANEL);
-    text(d, 9, 7, title, 1, ACCENT);
+    text(d, 9, largeTitle ? 4 : 7, title, largeTitle ? 2 : 1, ACCENT);
     PrinterAlert alert = printerAlert(s.online, s.printer.state, s.printer.klipper_state);
     if (alert == PrinterAlert::None) {
         text(d, 266, 7, "ONLINE", 1, GREEN);
@@ -322,6 +322,22 @@ String meters(double mm) {
     return buffer;
 }
 
+void printComplete(Arduino_GFX &d, const MonitorSnapshot &s) {
+    const PrinterStatus &p = s.printer;
+    text(d, 10, 30, "100%", 3, ACCENT);
+    text(d, 10, 61, cut(p.filename.empty() ? "--" : clean(p.filename), 33), 1, WHITE);
+    text(d, 10, 78, "PRINT TIME", 1, MUTED);
+    text(d, 110, 78, "ELAPSED", 1, MUTED);
+    text(d, 10, 89, p.has_print_duration ? cut(duration(p.print_seconds), 8) : "--", 2, WHITE);
+    text(d, 110, 89, p.has_elapsed ? cut(duration(p.elapsed_seconds), 8) : "--", 2, WHITE);
+    text(d, 10, 112, "FILAMENT USED", 1, MUTED);
+    text(d, 10, 124, p.has_filament_used ? cut(meters(p.filament_used_mm), 8) : "--", 2, WHITE);
+    if (!(s.hasJobMetadata && drawThumbnail(d, p.filename, 214, 32))) {
+        d.drawRect(214, 32, 96, 96, MUTED);
+        text(d, 226, 73, "NO IMAGE", 1, MUTED);
+    }
+}
+
 void jobDetails(Arduino_GFX &d, const MonitorSnapshot &s) {
     const JobMetadata &job = s.job;
     bool available = s.online && s.hasJobMetadata;
@@ -370,9 +386,10 @@ void renderMonitor(Arduino_GFX &display, const UiState &ui, const MonitorSnapsho
                                    "04  HEALTH", "05  TEMP HISTORY", "06  TOOLS", "07  FILAMENT",
                                    "08  ENVIRONMENT", "09  AI SETTINGS", "10  EXCEPTIONS",
                                    "11  NOZZLES", "12  JOB"};
-    header(display, titles[ui.screen], visible);
+    bool complete = ui.screen == 0 && visible.online && confirmedPrintComplete(visible.printer);
+    header(display, complete ? "PRINT COMPLETE" : titles[ui.screen], visible, complete);
     switch (ui.screen) {
-        case 0: overview(display, visible); break;
+        case 0: if (complete) printComplete(display, visible); else overview(display, visible); break;
         case 1: temperatures(display, visible); break;
         case 2: details(display, visible); break;
         case 3: health(display, visible, wifiConnected, wifiRssi, ipAddress); break;
