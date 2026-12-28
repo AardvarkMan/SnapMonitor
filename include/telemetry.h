@@ -99,7 +99,7 @@ struct TemperatureHistory {
     }
 };
 
-enum class IdleDisplay { Awake, Dim, Screensaver };
+enum class IdleDisplay { Awake, Dim, Screensaver, Asleep };
 
 inline IdleDisplay idleDisplay(bool eligible, uint32_t now, uint32_t lastInput) {
     if (!eligible) return IdleDisplay::Awake;
@@ -108,3 +108,40 @@ inline IdleDisplay idleDisplay(bool eligible, uint32_t now, uint32_t lastInput) 
     if (idle >= 60000) return IdleDisplay::Dim;
     return IdleDisplay::Awake;
 }
+
+inline bool sleepEligible(bool online, bool setup, const std::string &state,
+                          const std::string &klipper, int exceptions) {
+    return online && !setup && (klipper.empty() || klipper == "ready") && exceptions <= 0 &&
+        (state == "standby" || state == "complete" || state == "cancelled");
+}
+
+class IdleSleep {
+public:
+    bool update(bool eligible, bool buttonDown, uint32_t now) {
+        if (!eligible) {
+            tracking = reached = awakeOverride = asleep = false;
+            return false;
+        }
+        if (!tracking) {
+            tracking = true;
+            idleSince = now;
+        }
+        // Latch the timeout so an extended idle survives millis() rollover.
+        if (!reached && uint32_t(now - idleSince) >= 3600000) reached = true;
+        if (asleep && buttonDown) awakeOverride = true;
+        if (awakeOverride) {
+            if (buttonDown) lastWakeInput = now;
+            else if (uint32_t(now - lastWakeInput) >= 60000) awakeOverride = false;
+        }
+        asleep = reached && !awakeOverride;
+        return asleep;
+    }
+
+private:
+    uint32_t idleSince = 0;
+    uint32_t lastWakeInput = 0;
+    bool tracking = false;
+    bool reached = false;
+    bool awakeOverride = false;
+    bool asleep = false;
+};

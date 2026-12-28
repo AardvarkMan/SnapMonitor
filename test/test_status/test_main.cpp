@@ -6,6 +6,7 @@
 #include "ui_state.h"
 #include "telemetry.h"
 #include "advanced.h"
+#include "band_buffer.h"
 
 void setUp() {}
 void tearDown() {}
@@ -361,6 +362,67 @@ void test_temperature_history_and_idle_policy() {
     TEST_ASSERT_TRUE(idleDisplay(true, 59999, UINT32_MAX) == IdleDisplay::Dim);
 }
 
+void test_printer_idle_sleep_and_wake() {
+    TEST_ASSERT_TRUE(sleepEligible(true, false, "standby", "ready", 0));
+    TEST_ASSERT_TRUE(sleepEligible(true, false, "complete", "ready", -1));
+    TEST_ASSERT_TRUE(sleepEligible(true, false, "cancelled", "", 0));
+    TEST_ASSERT_FALSE(sleepEligible(true, false, "printing", "ready", 0));
+    TEST_ASSERT_FALSE(sleepEligible(true, false, "paused", "ready", 0));
+    TEST_ASSERT_FALSE(sleepEligible(true, false, "error", "ready", 0));
+    TEST_ASSERT_FALSE(sleepEligible(true, false, "complete", "shutdown", 0));
+    TEST_ASSERT_FALSE(sleepEligible(true, false, "complete", "ready", 1));
+    TEST_ASSERT_FALSE(sleepEligible(false, false, "standby", "ready", 0));
+    TEST_ASSERT_FALSE(sleepEligible(true, true, "standby", "ready", 0));
+
+    IdleSleep sleep;
+    TEST_ASSERT_FALSE(sleep.update(true, false, 100));
+    TEST_ASSERT_FALSE(sleep.update(true, true, 1800000));
+    TEST_ASSERT_FALSE(sleep.update(true, false, 3600099));
+    TEST_ASSERT_TRUE(sleep.update(true, false, 3600100));
+    TEST_ASSERT_FALSE(sleep.update(true, true, 3600200));
+    TEST_ASSERT_FALSE(sleep.update(true, false, 3660199));
+    TEST_ASSERT_TRUE(sleep.update(true, false, 3660200));
+    TEST_ASSERT_FALSE(sleep.update(false, false, 3660201));
+    TEST_ASSERT_FALSE(sleep.update(true, false, 3660202));
+    TEST_ASSERT_FALSE(sleep.update(true, false, 7260201));
+    TEST_ASSERT_TRUE(sleep.update(true, false, 7260202));
+    TEST_ASSERT_TRUE(sleep.update(true, false, 100));
+    TEST_ASSERT_FALSE(sleep.update(false, false, 101));
+
+    IdleSleep wrap;
+    TEST_ASSERT_FALSE(wrap.update(true, false, UINT32_MAX - 100));
+    TEST_ASSERT_FALSE(wrap.update(true, false, 3599898));
+    TEST_ASSERT_TRUE(wrap.update(true, false, 3599899));
+    TEST_ASSERT_FALSE(wrap.update(true, true, UINT32_MAX - 20));
+    TEST_ASSERT_FALSE(wrap.update(true, false, 59978));
+    TEST_ASSERT_TRUE(wrap.update(true, false, 59979));
+}
+
+void test_band_buffer_clipping_and_bitmap() {
+    BandBuffer band;
+    band.setBand(16);
+    band.fill(0, 0, 320, 170, 1);
+    band.fill(-2, 14, 5, 5, 2);
+    TEST_ASSERT_EQUAL(2, band.pixels()[0]);
+    TEST_ASSERT_EQUAL(2, band.pixels()[2]);
+    TEST_ASSERT_EQUAL(1, band.pixels()[3]);
+    TEST_ASSERT_EQUAL(2, band.pixels()[2 * 320 + 2]);
+    TEST_ASSERT_EQUAL(1, band.pixels()[3 * 320 + 2]);
+    band.pixel(319, 31, 3);
+    band.pixel(319, 32, 4);
+    TEST_ASSERT_EQUAL(3, band.pixels()[15 * 320 + 319]);
+    uint16_t bitmap[] = {10, 11, 12, 13, 14, 15, 16, 17, 18};
+    band.bitmap(-1, 15, bitmap, 3, 3);
+    TEST_ASSERT_EQUAL(14, band.pixels()[0]);
+    TEST_ASSERT_EQUAL(15, band.pixels()[1]);
+    TEST_ASSERT_EQUAL(17, band.pixels()[320]);
+    TEST_ASSERT_EQUAL(18, band.pixels()[321]);
+    band.setBand(160);
+    band.fill(0, 0, 320, 170, 7);
+    band.pixel(0, 170, 8);
+    TEST_ASSERT_EQUAL(7, band.pixels()[9 * 320]);
+}
+
 void test_advanced_discovery_and_status() {
     DynamicJsonDocument doc(8192);
     TEST_ASSERT_FALSE(deserializeJson(doc, R"({"result":{"objects":["extruder","filament_motion_sensor e0_filament","filament_feed left","fan","fan&danger","defect_detection","unknown"]}})"));
@@ -483,6 +545,8 @@ int main() {
     RUN_TEST(test_navigation_and_setup_button);
     RUN_TEST(test_finish_time_and_alerts);
     RUN_TEST(test_temperature_history_and_idle_policy);
+    RUN_TEST(test_printer_idle_sleep_and_wake);
+    RUN_TEST(test_band_buffer_clipping_and_bitmap);
     RUN_TEST(test_advanced_discovery_and_status);
     RUN_TEST(test_job_metadata_mapping_and_paths);
     RUN_TEST(test_thumbnail_structure_validation);
