@@ -5,6 +5,8 @@
 #include "setup_policy.h"
 #include "button.h"
 #include "display_ui.h"
+#include "band_canvas.h"
+#include "thumbnail.h"
 
 Arduino_DataBus *bus = new Arduino_ESP32PAR8Q(7, 6, 8, 9, 39, 40, 41, 42, 45, 46, 47, 48);
 Arduino_GFX *display = new Arduino_ST7789(bus, 5, 0, true, 170, 320, 35, 0, 35, 0);
@@ -26,6 +28,8 @@ static UiState ui;
 static Button bootButton(5000);
 static Button nextButton;
 static IdleDisplay idleState = IdleDisplay::Awake;
+static IdleSleep idleSleep;
+static BandCanvas canvas;
 static uint32_t lastInput = 0;
 
 static bool isStale() {
@@ -33,6 +37,7 @@ static bool isStale() {
 }
 
 static void drawCurrent() {
+    if (idleState == IdleDisplay::Asleep) return;
     bool wifi = WiFi.status() == WL_CONNECTED;
     MonitorSnapshot visible = latest;
     if (isStale()) {
@@ -46,12 +51,21 @@ static void drawCurrent() {
         visible.connection = "Wi-Fi disconnected";
     }
     if (portal.configured() && !monitorReady) visible.connection = "Monitor task failed";
-    if (idleState == IdleDisplay::Screensaver) {
-        renderScreensaver(*display, millis());
-    } else {
-        renderMonitor(*display, ui, visible, wifi, wifi ? WiFi.RSSI() : 0,
-                      wifi ? WiFi.localIP().toString() : "");
+    int rssi = wifi ? WiFi.RSSI() : 0;
+    String ip = wifi ? WiFi.localIP().toString() : "";
+    uint32_t now = millis();
+    beginThumbnailFrame();
+    // Compose each band before sending it, rather than clearing the physical display.
+    for (int y = 0; y < BandCanvas::height; y += BandCanvas::bandHeight) {
+        canvas.setBand(y);
+        if (idleState == IdleDisplay::Screensaver)
+            renderScreensaver(canvas, now);
+        else
+            renderMonitor(canvas, ui, visible, wifi, rssi, ip);
+        int rows = std::min(int(BandCanvas::bandHeight), int(BandCanvas::height) - y);
+        display->draw16bitRGBBitmap(0, y, canvas.pixels(), BandCanvas::width, rows);
     }
+    endThumbnailFrame();
     renderedStale = isStale();
 }
 
@@ -89,6 +103,7 @@ static void showSetup() {
 
 static void openSetup() {
     lastInput = millis();
+    idleSleep.update(false, false, lastInput);
     idleState = IdleDisplay::Awake;
     ledcWrite(0, 255);
     autoSetupAttempted = true;
@@ -112,6 +127,7 @@ void setup() {
     display->begin();
     display->setRotation(1);
     display->setTextWrap(false);
+    canvas.setTextWrap(false);
     pinMode(0, INPUT_PULLUP);
     pinMode(14, INPUT_PULLUP);
     WiFi.persistent(false);
@@ -145,14 +161,19 @@ void loop() {
     bool bootDown = digitalRead(0) == LOW;
     bool nextDown = digitalRead(14) == LOW;
     if (bootDown || nextDown) lastInput = now;
-    bool idleEligible = portal.configured() && !portal.active() && WiFi.status() == WL_CONNECTED &&
-        latest.online && !isStale() && latest.printer.state == "standby" &&
-        (latest.printer.klipper_state.empty() || latest.printer.klipper_state == "ready");
-    IdleDisplay nextIdle = idleDisplay(idleEligible, now, lastInput);
+    bool eligible = portal.configured() && WiFi.status() == WL_CONNECTED &&
+        sleepEligible(latest.online && !isStale(), portal.active(), latest.printer.state,
+                      latest.printer.klipper_state, latest.advanced.exceptionCount);
+    bool asleep = idleSleep.update(eligible, bootDown || nextDown, now);
+    IdleDisplay nextIdle = asleep ? IdleDisplay::Asleep :
+        idleDisplay(eligible && latest.printer.state == "standby", now, lastInput);
     if (nextIdle != idleState) {
         idleState = nextIdle;
-        ledcWrite(0, idleState == IdleDisplay::Awake ? 255 : 32);
-        if (!portal.active()) drawCurrent();
+        if (idleState == IdleDisplay::Asleep) ledcWrite(0, 0);
+        else {
+            if (!portal.active()) drawCurrent();
+            ledcWrite(0, idleState == IdleDisplay::Awake ? 255 : 32);
+        }
     }
     ButtonEvent boot = bootButton.update(bootDown, now);
     ButtonEvent next = nextButton.update(nextDown, now);

@@ -115,9 +115,16 @@ text is truncated.
 
 While the printer is connected and in standby, the screen dims after one
 minute without button activity and switches to a moving idle screen after
-three minutes. Either button wakes it and still performs its usual action.
-Printing, paused, completed, error, disconnected and setup states remain
-bright, so status and recovery are not hidden.
+three minutes. Once the printer has been continuously idle for one hour, the
+backlight turns completely off. Standby, completed and canceled jobs count as
+idle; switching among them does not restart the hour. The completion screen
+stays visible until sleep or navigation. Either button wakes the screen and
+still performs its usual action; after waking, it stays on for at least one
+minute after the last button activity before sleeping again if still idle.
+Printing, paused, reported error or exception, disconnected, stale and setup
+states do not sleep, and a new print wakes the display. Because printer state
+is polled, sleep and automatic wake may lag a status change. Losing reliable
+printer status or restarting the monitor resets the idle timer.
 
 To reveal the login password again or recover after changing Wi-Fi, hold the
 board's **BOOT/GPIO0 button** for five seconds while it is running. The setup

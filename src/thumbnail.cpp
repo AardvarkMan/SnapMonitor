@@ -14,6 +14,7 @@ uint8_t encoded[MAX_BYTES];
 PNG decoder;
 std::string cachedFilename;
 bool ready = false;
+bool frameLocked = false;
 int decodedLines = 0;
 
 int drawLine(PNGDRAW *line) {
@@ -83,10 +84,18 @@ bool loadThumbnail(const Settings &settings, const std::string &filename, const 
     return ok;
 }
 
+void beginThumbnailFrame() {
+    frameLocked = mutex && xSemaphoreTake(mutex, 0) == pdTRUE;
+}
+
+void endThumbnailFrame() {
+    if (frameLocked) xSemaphoreGive(mutex);
+    frameLocked = false;
+}
+
 bool drawThumbnail(Arduino_GFX &display, const std::string &filename, int x, int y) {
-    if (!mutex || xSemaphoreTake(mutex, 0) != pdTRUE) return false;
+    if (!frameLocked) return false;
     bool matches = ready && filename == cachedFilename;
     if (matches) display.draw16bitRGBBitmap(x, y, pixels, SIDE, SIDE);
-    xSemaphoreGive(mutex);
     return matches;
 }
