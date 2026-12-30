@@ -8,6 +8,13 @@ It does not send print-control commands.
 The [BIGTREETECH PopKnomi](https://neo.bttwiki.com/en/docs/pop-series/popknomi/)
 is a similar status display; this is independent firmware, not PopKnomi software.
 
+| Printing | Tools | Print complete |
+|---|---|---|
+| ![Mockup of the Print page](docs/images/screen-print.svg) | ![Mockup of the Tools page](docs/images/screen-tools.svg) | ![Mockup of the Print Complete page](docs/images/screen-complete.svg) |
+
+*Mockups with sample data, not hardware screenshots.*
+[See all screens](docs/screens.md).
+
 ## Setup and flashing
 
 **Just installing on a board?** Follow [INSTALL.md](INSTALL.md) to flash a

@@ -61,6 +61,11 @@ Do not use **Configure Wi-Fi** on ESPHome Web; SnapMonitor does not support it.
 3. Enter your Wi-Fi name and password and the U1's IP address. Keep port 80 and
    leave the API key blank unless your printer needs one. Save.
 
+The setup screen looks like this (mockup with made-up values; see
+[all screens](docs/screens.md)):
+
+<img src="docs/images/screen-setup.svg" width="320" alt="Mockup of the setup hotspot screen">
+
 Do this somewhere private: the hotspot is unencrypted. See the
 [README](README.md#setup-and-flashing) for details, button controls and
 security limits. To change settings later, hold the **BOOT** button for five
