@@ -1,2 +1,3 @@
 .pio/
+dist/
 include/snapmonitor_config.h

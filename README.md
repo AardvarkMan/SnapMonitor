@@ -10,6 +10,9 @@ is a similar status display; this is independent firmware, not PopKnomi software
 
 ## Setup and flashing
 
+**Just installing on a board?** Follow [INSTALL.md](INSTALL.md) to flash a
+ready-made image from your browser. The steps below build from source.
+
 1. Install [PlatformIO Core or the VS Code extension](https://platformio.org/install).
    Connect the board via USB and run `pio run -e t-display-s3 -t upload`.
    To select a port explicitly, add `--upload-port COM5` (or your device's port).
@@ -27,6 +30,36 @@ is a similar status display; this is independent firmware, not PopKnomi software
    `admin` login. Password fields are never filled with stored values: leave
    them blank to keep them, or use the checkboxes to clear them. The device
    polls the printer approximately every five seconds after each poll completes.
+
+## Building a release image
+
+Run `pio run -e t-display-s3 -t factory`. It writes
+`dist/snapmonitor-t-display-s3-factory.bin` and a matching `.sha256`, and fails
+if the layout or image checks do not pass. The image is written at address
+`0x0` and contains:
+
+| Offset | Contents |
+|---|---|
+| `0x0` | ESP32-S3 bootloader (DIO, 80 MHz, 16 MB) |
+| `0x8000` | `default_16MB.csv` partition table |
+| `0x9000` | NVS (settings), blank `0xFF` |
+| `0xE000` | OTA data (`boot_app0.bin`), selects `app0` |
+| `0x10000` | SnapMonitor application (`app0`) |
+
+Because it covers NVS, installing this image erases settings with any flashing
+tool, not only ESPHome Web. Local directory names are stripped from the binary.
+The platform and libraries are version-pinned; two clean builds on one Windows
+machine were identical, but identical output across machines is not verified.
+
+To publish, build from a clean checkout of the release commit and attach both
+files to a GitHub Release:
+`gh release create <tag> dist/snapmonitor-t-display-s3-factory.bin dist/snapmonitor-t-display-s3-factory.bin.sha256`.
+
+The ESPHome Web instructions reflect its local-file install behavior as checked
+in December 2026 (erase all, then write the selected file at `0x0`, without
+changing flash settings or validating the file). That site can change; recheck
+it before a release. Installing this image through the site has not yet been
+tested on hardware.
 
 ## Display controls
 
